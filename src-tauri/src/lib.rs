@@ -28,6 +28,99 @@ async fn guardar_archivo(
     }
 }
 
+/* ---------- copias de seguridad en Documentos\Tienda\Copias de seguridad ---------- */
+const COPIAS_POR_TIENDA: usize = 30;
+
+#[derive(serde::Serialize)]
+struct Copia {
+    nombre: String,
+    fecha: u64,
+    tam: u64,
+}
+
+fn carpeta_copias(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let d = app
+        .path()
+        .document_dir()
+        .map_err(|e| e.to_string())?
+        .join("Tienda")
+        .join("Copias de seguridad");
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    Ok(d)
+}
+
+/// Solo nombres simples de archivo .json, para no salir de la carpeta
+fn nombre_ok(n: &str) -> bool {
+    !n.is_empty()
+        && n.ends_with(".json")
+        && !n.contains(['/', '\\', ':'])
+        && !n.contains("..")
+}
+
+fn copias_de(d: &std::path::Path, tienda: &str) -> Vec<Copia> {
+    let marca = format!("-{}-", tienda);
+    let mut v: Vec<Copia> = std::fs::read_dir(d)
+        .map(|it| {
+            it.filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let nombre = e.file_name().to_string_lossy().to_string();
+                    if !nombre.ends_with(".json") || !nombre.contains(&marca) {
+                        return None;
+                    }
+                    let m = e.metadata().ok()?;
+                    let fecha = m
+                        .modified()
+                        .ok()?
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()?
+                        .as_millis() as u64;
+                    Some(Copia { nombre, fecha, tam: m.len() })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by(|a, b| b.fecha.cmp(&a.fecha));
+    v
+}
+
+/// Guarda una copia y borra las más viejas de esa tienda (se quedan las últimas 30)
+#[tauri::command]
+fn guardar_copia(app: tauri::AppHandle, tienda: String, nombre: String, contenido: String) -> Result<String, String> {
+    if !nombre_ok(&nombre) || tienda.is_empty() || !tienda.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("nombre de copia no válido".into());
+    }
+    let d = carpeta_copias(&app)?;
+    let ruta = d.join(&nombre);
+    std::fs::write(&ruta, contenido).map_err(|e| e.to_string())?;
+    for c in copias_de(&d, &tienda).iter().skip(COPIAS_POR_TIENDA) {
+        let _ = std::fs::remove_file(d.join(&c.nombre));
+    }
+    Ok(ruta.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn listar_copias(app: tauri::AppHandle, tienda: String) -> Result<Vec<Copia>, String> {
+    let d = carpeta_copias(&app)?;
+    Ok(copias_de(&d, &tienda))
+}
+
+#[tauri::command]
+fn leer_copia(app: tauri::AppHandle, nombre: String) -> Result<String, String> {
+    if !nombre_ok(&nombre) {
+        return Err("nombre de copia no válido".into());
+    }
+    std::fs::read_to_string(carpeta_copias(&app)?.join(nombre)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn abrir_carpeta_copias(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let d = carpeta_copias(&app)?;
+    app.opener()
+        .open_path(d.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 /// Vuelve a mostrar la ventana (desde el icono junto al reloj o al abrir el programa otra vez)
 fn mostrar(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -99,7 +192,13 @@ pub fn run() {
                 let _ = w.emit("oculta", ());
             }
         })
-        .invoke_handler(tauri::generate_handler![guardar_archivo])
+        .invoke_handler(tauri::generate_handler![
+            guardar_archivo,
+            guardar_copia,
+            listar_copias,
+            leer_copia,
+            abrir_carpeta_copias
+        ])
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar la aplicación");
 }
