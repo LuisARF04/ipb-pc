@@ -165,10 +165,11 @@ let RATE=LS.get('tpc_rate',{}).usd||0;
 
 /* ---------- datos de la tienda abierta ---------- */
 let state=null,curStore=null;
-const blank=()=>({products:[],sales:[],tickets:{},minDef:2,sync:{cursor:null,h:{}}});
+const blank=()=>({products:[],sales:[],tickets:{},wastes:[],expenses:[],minDef:2,sync:{cursor:null,cursor2:null,h:{}}});
 function loadStore(st){curStore=st;state=Object.assign(blank(),LS.get('tpc_data_'+st.id,{}));state.store=st.name;state.cur=st.cur||'CUP';
-  if(!state.sync||!state.sync.h)state.sync={cursor:null,h:{}};migrateLots()}
-function save(){if(!curStore)return;LS.set('tpc_data_'+curStore.id,{products:state.products,sales:state.sales,tickets:state.tickets,minDef:state.minDef,sync:state.sync});syncSoon()}
+  if(!state.sync||!state.sync.h)state.sync={cursor:null,cursor2:null,h:{}};if(!Array.isArray(state.wastes))state.wastes=[];if(!Array.isArray(state.expenses))state.expenses=[];migrateLots()}
+const dataOf=st=>({products:st.products,sales:st.sales,tickets:st.tickets,wastes:st.wastes,expenses:st.expenses,minDef:st.minDef,sync:st.sync});
+function save(){if(!curStore)return;LS.set('tpc_data_'+curStore.id,dataOf(state));syncSoon()}
 const canManage=()=>!!curStore&&(curStore.isOwner||curStore.role==='owner');
 
 /* ---------- funciones de cálculo (las mismas del móvil) ---------- */
@@ -261,12 +262,17 @@ function docsOf(){const m=new Map();
   state.products.forEach(p=>{const d=Object.assign({},p);delete d.img;m.set('product:'+p.id,{kind:'product',id:p.id,data:d})});
   state.sales.forEach(s=>m.set('sale:'+s.id,{kind:'sale',id:s.id,data:s}));
   Object.values(state.tickets||{}).forEach(t=>m.set('ticket:'+t.id,{kind:'ticket',id:t.id,data:t}));
+  state.wastes.forEach(w=>m.set('waste:'+w.id,{kind:'waste',id:w.id,data:w}));
+  state.expenses.forEach(x=>m.set('expense:'+x.id,{kind:'expense',id:x.id,data:x}));
   return m}
 function applyDoc(kind,data){
+  if(kind==='waste'||kind==='expense'){const L=kind==='waste'?state.wastes:state.expenses,i=L.findIndex(x=>x.id===data.id);if(i>-1)L[i]=data;else L.push(data);return}
   if(kind==='product'){const i=state.products.findIndex(p=>p.id===data.id);if(i>-1)state.products[i]=data;else state.products.unshift(data)}
   else if(kind==='sale'){const i=state.sales.findIndex(s=>s.id===data.id);if(i>-1)state.sales[i]=data;else state.sales.push(data)}
   else if(kind==='ticket')state.tickets[data.id]=data}
 function removeDoc(kind,id){
+  if(kind==='waste'){state.wastes=state.wastes.filter(x=>x.id!==id);return}
+  if(kind==='expense'){state.expenses=state.expenses.filter(x=>x.id!==id);return}
   if(kind==='product')state.products=state.products.filter(p=>p.id!==id);
   else if(kind==='sale')state.sales=state.sales.filter(s=>s.id!==id);
   else if(kind==='ticket')delete state.tickets[id]}
@@ -298,10 +304,12 @@ async function sync(){
       const {error}=await sb.rpc('sync_push',{p_store:sid,p_docs:part.map(u=>u.deleted?{kind:u.kind,id:u.id,deleted:true}:{kind:u.kind,id:u.id,data:u.data})});
       if(error)throw error;
       part.forEach(u=>{if(u.deleted)delete sy.h[u.k];else sy.h[u.k]=u.h})}
-    // 2) bajar lo que cambió en otros equipos
-    let after=sy.cursor?new Date(new Date(sy.cursor).getTime()-10000).toISOString():null,changed=false,maxAt=sy.cursor;
+    // 2) bajar lo que cambió en otros equipos (productos y ventas; merma y gastos)
+    let changed=false;
+    for(const [table,ck] of [['sync_docs','cursor'],['sync_records','cursor2']]){
+    let after=sy[ck]?new Date(new Date(sy[ck]).getTime()-10000).toISOString():null,maxAt=sy[ck];
     for(let guard=0;guard<200;guard++){
-      let q=sb.from('sync_docs').select('kind,id,data,deleted,updated_at').eq('store_id',sid).order('updated_at',{ascending:true}).limit(1000);
+      let q=sb.from(table).select('kind,id,data,deleted,updated_at').eq('store_id',sid).order('updated_at',{ascending:true}).limit(1000);
       if(after)q=q.gt('updated_at',after);
       const {data:rows,error}=await q;if(error)throw error;
       if(st!==state)return; // se cambió de tienda mientras tanto
@@ -314,9 +322,9 @@ async function sync(){
         applyDoc(r.kind,r.data);sy.h[k]=rh;changed=true}
       if(rows.length){const last=rows[rows.length-1].updated_at;if(!maxAt||last>maxAt)maxAt=last;after=last}
       if(rows.length<1000)break}
-    sy.cursor=maxAt;
+    sy[ck]=maxAt}
     if(changed){state.sales.sort((a,b)=>String(b.date).localeCompare(String(a.date)));migrateLots()}
-    LS.set('tpc_data_'+sid,{products:st.products,sales:st.sales,tickets:st.tickets,minDef:st.minDef,sync:st.sync});
+    LS.set('tpc_data_'+sid,dataOf(st));
     SY.at=Date.now();SY.err='';SY.pending=0;
     if((changed||metaChanged)&&!$('#dlg').innerHTML)render();else paintSync();
   }catch(e){SY.err=String(e&&e.message||e);paintSync()}
@@ -413,20 +421,22 @@ function pdfWA(t){let o='';for(const ch of String(t)){const c=ch.codePointAt(0);
   if(c>255){o+=({0x2013:'-',0x2014:'-',0x2018:"'",0x2019:"'",0x201C:'"',0x201D:'"',0x2022:'*'})[c]||'';continue}
   if(c===40||c===41||c===92)o+='\\'+ch;else if(c<32)o+=' ';else if(c>126)o+='\\'+c.toString(8).padStart(3,'0');else o+=ch}return o}
 function pdfFit(t,w,sz,b){t=String(t);if(pdfW(t,sz,b)<=w)return t;while(t.length>1&&pdfW(t+'...',sz,b)>w)t=t.slice(0,-1);return t+'...'}
-function pdfDoc(){
-  const pages=[[]];let y=800;const L=40,R=555;
-  const room=h=>{if(y-h<50){pages.push([]);y=800}};
+function pdfDoc(o){o=o||{};const PW=o.land?842:595,PH=o.land?595:842,TOP=PH-42;
+  const pages=[[]];let y=TOP;const L=40,R=PW-40;
+  const room=h=>{if(y-h<50){pages.push([]);y=TOP}};
   const put=o=>pages[pages.length-1].push(o);
   const api={
     title(t,sub){put({k:'t',x:L,y:y-4,t:pdfFit(t,R-L,20,1),sz:20,b:1});y-=26;if(sub){put({k:'t',x:L,y:y-2,t:sub,sz:10,b:0,g:.4});y-=18}y-=6},
     h2(t){room(40);y-=10;put({k:'t',x:L,y:y-12,t,sz:13,b:1});y-=16;put({k:'l',x1:L,x2:R,y:y-2});y-=10},
     kv(a,v){room(18);put({k:'t',x:L,y:y-10,t:a,sz:10.5,b:0,g:.35});put({k:'t',x:R,y:y-10,t:v,sz:10.5,b:1,al:'r'});y-=16},
+    need(hh){room(hh)},
     note(t){room(16);put({k:'t',x:L,y:y-9,t,sz:9,b:0,g:.4});y-=14},
     table(cols,rows){
       const head=()=>{room(24);cols.reduce((x,c)=>{put({k:'t',x:c.al==='r'?x+c.w-4:x+2,y:y-10,t:pdfFit(c.h,c.w-6,9,1),sz:9,b:1,al:c.al});return x+c.w},L);y-=14;put({k:'l',x1:L,x2:R,y:y-1});y-=4};
       head();
-      rows.forEach(r=>{if(y-14<50){pages.push([]);y=800;head()}
-        cols.reduce((x,c,i)=>{put({k:'t',x:c.al==='r'?x+c.w-4:x+2,y:y-10,t:pdfFit(r[i]??'',c.w-6,9,0),sz:9,b:0,al:c.al});return x+c.w},L);y-=14});
+      rows.forEach(r=>{const bold=r.b;if(bold)r=r.c;if(y-14<50){pages.push([]);y=TOP;head()}
+        cols.reduce((x,c,i)=>{put({k:'t',x:c.al==='r'?x+c.w-4:x+2,y:y-10,t:pdfFit(r[i]??'',c.w-6,9,bold?1:0),sz:9,b:bold?1:0,al:c.al});return x+c.w},L);y-=14;
+        if(o.lines){put({k:'l',x1:L,x2:L+cols.reduce((a,c)=>a+c.w,0),y:y+1})}});
       y-=4},
     build(){
       const n=pages.length;let out='%PDF-1.4\n';const offs=[];const add=s=>{offs.push(out.length);out+=s};
@@ -436,14 +446,14 @@ function pdfDoc(){
       add('3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n');
       add('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\nendobj\n');
       pages.forEach((items,i)=>{
-        const foot={k:'t',x:L,y:28,t:`${state.store}, Inventario`,sz:8,b:0,g:.5},pg={k:'t',x:R,y:28,t:`Página ${i+1} de ${n}`,sz:8,b:0,g:.5,al:'r'};
+        const foot={k:'t',x:L,y:28,t:`${state.store}`,sz:8,b:0,g:.5},pg={k:'t',x:R,y:28,t:`Página ${i+1} de ${n}`,sz:8,b:0,g:.5,al:'r'};
         let c='';
         [...items,foot,pg].forEach(o=>{
           if(o.k==='l')c+=`0.8 g ${o.x1} ${o.y} ${o.x2-o.x1} 0.6 re f 0 g\n`;
           else{const w=pdfW(o.t,o.sz,o.b),x=o.al==='r'?o.x-w:o.x;
             c+=`BT /F${o.b?2:1} ${o.sz} Tf ${o.g!==undefined?o.g+' g':'0 g'} ${x.toFixed(2)} ${o.y.toFixed(2)} Td (${pdfWA(o.t)}) Tj ET\n`}});
         add(`${5+2*i} 0 obj\n<< /Length ${c.length} >>\nstream\n${c}endstream\nendobj\n`);
-        add(`${6+2*i} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${5+2*i} 0 R >>\nendobj\n`)});
+        add(`${6+2*i} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${5+2*i} 0 R >>\nendobj\n`)});
       const xr=out.length,N=offs.length+1;
       out+=`xref\n0 ${N}\n0000000000 65535 f \n`+offs.map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('');
       out+=`trailer\n<< /Size ${N} /Root 1 0 R >>\nstartxref\n${xr}\n%%EOF`;
@@ -598,7 +608,7 @@ function salesHTML(){
   const qq=sq.trim().toLowerCase(),S=state.sales.filter(s=>!qq||(s.name+' '+s.variant+' '+((tkOf(s)||{}).name||'')).toLowerCase().includes(qq));
   const E=groupSales(S),rev=sum(S,sRev),prof=sum(S,sProf),pb=payBreakdown(E),dl=debts();
   return `${roleNote()}<div class="hd"><div><p>${E.length} ventas por ${fmt(rev)} ${esc(state.cur)}, con ${sgn(prof)} de ganancia</p><h1>Ventas</h1></div>
-   <button class="b" data-a="exp" data-id="rep-xlsx">Exportar a Excel</button><button class="b bp" data-a="newsale">+ Nueva venta <span style="opacity:.7;font-weight:400">F2</span></button></div>
+   <button class="b" data-a="cuadre" data-id="xlsx">Exportar cuadre</button><button class="b bp" data-a="newsale">+ Nueva venta <span style="opacity:.7;font-weight:400">F2</span></button></div>
   ${dl.length?`<div class="banner bad" style="display:flex;justify-content:space-between;gap:12px;align-items:center"><span>Por cobrar: ${money(sum(dl,tkDebtD))} de ${dl.length} ${dl.length>1?'clientes':'cliente'}</span><button class="b bs" data-a="debts">Ver</button></div>`:''}
   <label class="srch" style="flex:none"><span class="mut" style="display:flex">${ic('search',18)}</span><span hidden>Buscar</span><input id="sq" placeholder="Buscar por producto o cliente" value="${esc(sq)}" autocomplete="off"></label>
   ${pb?`<p class="note">${pb}</p>`:''}
@@ -607,13 +617,22 @@ function salesHTML(){
 function repHTML(){
   const R=repData(rper),pays={};R.E.forEach(e=>{if(e.t)(e.t.pays||[]).forEach(p=>{pays[p.m]=(pays[p.m]||0)+D(p.amt,e.t.cur,e.t.rate)})});
   const T=R.top.slice(0,8),mx=Math.max(1,...T.map(t=>Math.abs(t.g))),P=Object.entries(pays),pm=Math.max(1,...P.map(p=>p[1]));
+  const inR=d=>{const t=new Date(d).getTime();return t>=R.r.a&&t<R.r.b};
+  const W=state.wastes.filter(w=>inR(w.date)).sort((a,b)=>String(b.date).localeCompare(String(a.date))),X=state.expenses.filter(x=>inR(x.date)).sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+  const loss=sum(W,wLoss),spent=sum(X,xAmt),net=R.prof-loss-spent;
   const bar=(l,v,m,txt)=>`<div style="display:grid;grid-template-columns:minmax(0,200px) 1fr 90px;gap:12px;align-items:center;padding:6px 0"><span>${esc(l)}</span><span style="height:12px;background:var(--line2);border-radius:6px"><span style="display:block;height:100%;width:${Math.abs(v)/m*100}%;background:var(--acc);border-radius:6px"></span></span><b class="r">${txt}</b></div>`;
   return `<div class="hd"><div><p>${esc(R.r.l)}</p><h1>Reportes</h1></div>
    ${periodSeg(rper,'rper',[['month','Este mes'],['prev','Mes anterior'],['30','30 días'],['all','Todo']])}
-   <button class="b" data-a="exp" data-id="rep-pdf">Exportar a PDF</button><button class="b" data-a="exp" data-id="rep-xlsx">Exportar a Excel</button></div>
+   <button class="b" data-a="cuadre" data-id="pdf">Cuadre en PDF</button><button class="b" data-a="cuadre" data-id="xlsx">Cuadre en Excel</button></div>
   <div class="kpis"><div class="card pad kpi"><p>Ventas</p><b>${R.E.length}</b></div><div class="card pad kpi"><p>Dinero recaudado</p><b>${fmt(R.rev)} <small>${esc(state.cur)}</small></b></div>
    <div class="card pad kpi"><p>Ganancia</p><b class="${R.prof>=0?'good':'bad'}">${sgn(R.prof)}</b></div><div class="card pad kpi"><p>Margen</p><b>${R.rev>0?fmt(R.prof/R.rev*100):0} %</b></div>
+   <div class="card pad kpi"><p>Pérdida por merma</p><b class="${loss>0?'bad':''}">${fmt(loss)}</b></div><div class="card pad kpi"><p>Gastos</p><b class="${spent>0?'bad':''}">${fmt(spent)}</b></div>
+   <div class="card pad kpi" style="background:var(--ink);border-color:var(--ink)"><p style="color:var(--bg);opacity:.75">Ganancia neta</p><b style="color:var(--bg)">${sgn(net)}</b></div>
    <div class="card pad kpi"><p>Invertido en stock</p><b>${fmt(R.stockCost)}</b></div><div class="card pad kpi"><p>Por cobrar</p><b class="${R.debtTot>0?'bad':''}">${fmt(R.debtTot)}</b></div></div>
+  <div class="row2"><section class="card pad" style="flex:1 1 460px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><h2>Gastos</h2>${canManage()?'<button class="b bs bp" data-a="expense">+ Gasto</button>':''}</div>
+    ${X.length?`<table><tbody>${X.map(x=>`<tr><td class="mut" style="width:90px">${fdate(x.date).split(',')[0]}</td><td><b style="font-weight:600">${esc(x.cat)}</b>${x.desc?` <span class="mut">${esc(x.desc)}</span>`:''}</td><td class="r"><b>${fmt(xAmt(x))}</b></td><td class="r" style="width:50px">${canManage()?`<button class="ib" data-a="delexp" data-id="${esc(x.id)}" aria-label="Borrar gasto">${ic('x',16)}</button>`:''}</td></tr>`).join('')}</tbody></table>`:'<p class="note">Sin gastos en este periodo.</p>'}</section>
+   <section class="card pad" style="flex:1 1 460px"><h2 style="margin-bottom:8px">Merma</h2>
+    ${W.length?`<table><tbody>${W.map(w=>`<tr><td class="mut" style="width:90px">${fdate(w.date).split(',')[0]}</td><td><b style="font-weight:600">${esc(w.name)}</b> <span class="mut">(${esc(w.variant)}) x${w.qty}, ${esc(w.reason||'')}</span></td><td class="r bad">${fmt(wLoss(w))}</td><td class="r" style="width:50px">${canManage()?`<button class="ib" data-a="undowaste" data-id="${esc(w.id)}" aria-label="Deshacer merma" title="Deshacer y devolver al stock">${ic('x',16)}</button>`:''}</td></tr>`).join('')}</tbody></table>`:'<p class="note">Sin merma en este periodo. Se registra desde cada producto.</p>'}</section></div>
   <div class="row2"><section class="card pad" style="flex:1 1 460px"><h2 style="margin-bottom:8px">Lo más rentable</h2>${T.length?T.map(t=>bar(t.n,t.g,mx,sgn(t.g))).join(''):'<p class="note">Sin ventas en este periodo.</p>'}</section>
    <section class="card pad" style="flex:1 1 320px"><h2 style="margin-bottom:8px">Cobrado por método de pago</h2>${P.length?P.map(p=>bar(p[0],p[1],pm,fmt(p[1]))).join(''):'<p class="note">Sin cobros en este periodo.</p>'}</section></div>`}
 
@@ -705,7 +724,7 @@ function prodDlg(id){const p=prod(id);if(!p)return;
    ${p.desc?`<p style="margin:0 0 14px">${esc(p.desc)}</p>`:''}
    <table><thead><tr><th>Variante</th><th class="r">Stock</th><th style="width:300px"></th></tr></thead><tbody>${p.variants.map(v=>`<tr><td>${esc(vlabel(v))}</td><td class="r ${v.qty?'':'bad'}">${v.qty||'Agotado'}</td><td class="r">${v.qty?`<div style="display:flex;gap:8px;justify-content:flex-end;align-items:center"><input class="inp" type="number" min="1" max="${v.qty}" value="1" id="aq-${esc(v.id)}" style="width:80px;height:36px" aria-label="Cantidad"><button class="b bs bp" data-a="addcart" data-id="${esc(p.id)}" data-v="${esc(v.id)}">Añadir a la venta</button></div>`:''}</td></tr>`).join('')}</tbody></table>
    ${groups.length>1?`<p class="note" style="margin-top:10px">Este producto tiene ${groups.length} lotes con distinto costo. Al vender se descuenta primero del lote más antiguo.</p>`:''}
-   <div class="acts" style="margin-top:16px">${canManage()?`<button class="b bd" data-a="delprod" data-id="${esc(p.id)}">Eliminar</button><button class="b" data-a="restock" data-id="${esc(p.id)}">Reabastecer</button><button class="b" data-a="editprod" data-id="${esc(p.id)}">Editar</button>`:''}<button class="b" data-a="newsale">Ir a la venta (${sum((CK||{lines:[]}).lines,l=>l.qty)})</button></div></div>`)}
+   <div class="acts" style="margin-top:16px">${canManage()?`<button class="b bd" data-a="delprod" data-id="${esc(p.id)}">Eliminar</button><button class="b" data-a="waste" data-id="${esc(p.id)}" ${stock(p)?'':'disabled'}>Registrar merma</button><button class="b" data-a="restock" data-id="${esc(p.id)}">Reabastecer</button><button class="b" data-a="editprod" data-id="${esc(p.id)}">Editar</button>`:''}<button class="b" data-a="newsale">Ir a la venta (${sum((CK||{lines:[]}).lines,l=>l.qty)})</button></div></div>`)}
 
 let PF=null; // borrador del formulario de producto
 function prodForm(id){const p=id?prod(id):null;
@@ -758,7 +777,8 @@ function pfSave(){
   if(d.imgPath)p.imgPath=d.imgPath;
   if(String(d.min??'').trim()!==''&&Number.isFinite(parseInt(d.min)))p.min=Math.max(0,parseInt(d.min));
   if(!old)pushHist(p,'Alta',sum(vs,v=>v.qty));
-  else if(old.cost!==p.cost||old.costCur!==p.costCur||old.price!==p.price||(old.priceCur||'')!==p.priceCur)pushHist(p,'Cambio de precio',0);
+  else{const dq=sum(vs,v=>v.qty)-stock(old);if(dq)pushHist(p,'Ajuste',dq);
+    if(old.cost!==p.cost||old.costCur!==p.costCur||old.price!==p.price||(old.priceCur||'')!==p.priceCur)pushHist(p,'Cambio de precio',0)}
   const i=state.products.findIndex(x=>x.id===p.id);if(i>-1)state.products[i]=p;else state.products.unshift(p);
   PF=null;save();close();render();toast(old?'Cambios guardados':'Producto agregado')}
 
@@ -890,6 +910,185 @@ function printTicket(id,demo){
    <p style="text-align:center;margin-top:22px">Gracias por su compra</p>`;
   setTimeout(()=>{try{window.print()}catch(e){toast('No se pudo abrir la impresión')}},60)}
 
+
+/* ---------- merma ---------- */
+const wLoss=w=>w.qty*D(w.cost,w.cur,w.rate);
+const xAmt=x=>D(x.amount,x.cur,x.rate);
+const REASONS=['Se rompió','Se venció','Se perdió','Otro'];
+function wasteDlg(id){const p=prod(id);if(!p)return;
+  open(`<form class="dlg" id="wf2" role="dialog" aria-label="Registrar merma"><h2>Registrar merma</h2><p class="mut" style="margin-top:-6px">Saca del stock unidades de ${esc(p.name)} que ya no se pueden vender. Su costo cuenta como pérdida.</p>
+   <div class="two"><div class="fld"><label for="wv">Variante</label><select class="inp" id="wv">${p.variants.filter(v=>v.qty>0).map(v=>`<option value="${esc(v.id)}">${esc(vlabel(v))} (hay ${v.qty})</option>`).join('')}</select></div>
+    <div class="fld"><label for="wq">Cantidad</label><input class="inp" id="wq" type="number" min="1" value="1" autofocus></div></div>
+   <div class="two"><div class="fld"><label for="wr">Motivo</label><select class="inp" id="wr">${REASONS.map(r=>`<option>${r}</option>`).join('')}</select></div>
+    <div class="fld"><label for="wd">Fecha</label><input class="inp" type="date" id="wd" value="${todayYMD()}" max="${todayYMD()}"></div></div>
+   <div class="fld"><label for="wn">Nota (opcional)</label><input class="inp" id="wn" placeholder="Ej. se mojó la caja"></div>
+   <div class="acts"><button type="button" class="b" data-a="x">Cancelar</button><button class="b bp" style="background:var(--bad);color:#fff">Sacar del stock</button></div></form>`);
+  $('#wf2').onsubmit=e=>{e.preventDefault();const v=p.variants.find(x=>x.id===$('#wv').value),q=parseInt($('#wq').value)||0;
+    if(!v||q<1)return toast('Escribe la cantidad');if(q>v.qty)return toast(`Solo hay ${v.qty} de esa variante`);
+    let need=q,cost=0;const lots=[];
+    for(const l of v.lots){if(need<=0)break;if(l.qty<=0)continue;const t=Math.min(l.qty,need);l.qty-=t;need-=t;cost+=t*lCost(l,p);lots.push({lotId:l.id,qty:t,cost:l.cost,costCur:l.costCur||p.costCur,rate:l.rate||null})}
+    v.qty=sum(v.lots,l=>l.qty);
+    const ymd=$('#wd').value,now=new Date();let when=now;if(ymd&&ymd<todayYMD()){const [y,m,d]=ymd.split('-').map(Number);when=new Date(y,m-1,d,now.getHours(),now.getMinutes())}
+    const note=$('#wn').value.trim();
+    state.wastes.push({id:uid(),date:when.toISOString(),pid:p.id,vid:v.id,name:p.name,variant:vlabel(v),qty:q,cost:round2(cost/q),cur:state.cur,rate:RATE||null,reason:$('#wr').value+(note?': '+note:''),lots,by:cfg.device||'PC'});
+    save();close();render();toast(`Merma registrada: ${q} de ${p.name}`)}}
+function undoWaste(w){const p=prod(w.pid),v=p&&p.variants.find(x=>x.id===w.vid);
+  if(v){(w.lots||[]).forEach(t=>{let l=v.lots.find(x=>x.id===t.lotId);if(!l){l={id:t.lotId||uid(),cost:t.cost,costCur:t.costCur,rate:t.rate,qty:0};v.lots.push(l)}l.qty+=t.qty});
+    if(!(w.lots||[]).length)addLot(v,w.qty,w.cost,w.cur);v.qty=sum(v.lots,l=>l.qty)}
+  state.wastes=state.wastes.filter(x=>x.id!==w.id)}
+
+/* ---------- gastos ---------- */
+const EXP_CATS=['Salario','Renta','Transporte','Electricidad','Otro'];
+function expenseDlg(){
+  open(`<form class="dlg" id="xf" role="dialog" aria-label="Nuevo gasto"><h2>Nuevo gasto</h2>
+   <div class="two"><div class="fld"><label for="xc">Tipo</label><select class="inp" id="xc">${EXP_CATS.map(c=>`<option>${c}</option>`).join('')}</select></div>
+    <div class="fld"><label for="xa">Monto (${esc(state.cur)})</label><input class="inp" id="xa" type="number" step="any" min="0" autofocus></div></div>
+   <div class="two"><div class="fld"><label for="xd">Descripción (opcional)</label><input class="inp" id="xd" placeholder="Ej. salario de Carlos"></div>
+    <div class="fld"><label for="xdt">Fecha</label><input class="inp" type="date" id="xdt" value="${todayYMD()}" max="${todayYMD()}"></div></div>
+   <div class="acts"><button type="button" class="b" data-a="x">Cancelar</button><button class="b bp">Guardar gasto</button></div></form>`);
+  $('#xf').onsubmit=e=>{e.preventDefault();const a=num($('#xa').value);if(a<=0)return toast('Escribe el monto');
+    const ymd=$('#xdt').value,now=new Date();let when=now;if(ymd&&ymd<todayYMD()){const [y,m,d]=ymd.split('-').map(Number);when=new Date(y,m-1,d,now.getHours(),now.getMinutes())}
+    state.expenses.push({id:uid(),date:when.toISOString(),cat:$('#xc').value,desc:$('#xd').value.trim(),amount:round2(a),cur:state.cur,rate:RATE||null,by:cfg.device||'PC'});
+    save();close();render();toast('Gasto guardado')}}
+
+/* ---------- cuadre (como la hoja de Excel de la tienda) ---------- */
+const ymdOf=t=>{const d=new Date(t);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+const dmy=ymd=>ymd.split('-').reverse().join('/');
+const ENTRY_KINDS=['Alta','Reabastecimiento','Ajuste'];
+function cuadreData(fromYMD,toYMD){
+  const [y1,m1,d1]=fromYMD.split('-').map(Number),[y2,m2,d2]=toYMD.split('-').map(Number);
+  const a=new Date(y1,m1-1,d1).getTime(),b=new Date(y2,m2-1,d2+1).getTime();
+  const T=x=>new Date(x).getTime(),inR=x=>{const t=T(x);return t>=a&&t<b},after=x=>T(x)>=b;
+  const rows=[],seen=new Set();
+  state.products.forEach(p=>{seen.add(p.id);
+    const S=state.sales.filter(s=>s.pid===p.id),W=state.wastes.filter(w=>w.pid===p.id),H=(p.hist||[]).filter(e=>ENTRY_KINDS.includes(e.k));
+    const sold=sum(S.filter(s=>inR(s.date)),s=>s.qty),soldA=sum(S.filter(s=>after(s.date)),s=>s.qty);
+    const ws=sum(W.filter(w=>inR(w.date)),w=>w.qty),wsA=sum(W.filter(w=>after(w.date)),w=>w.qty);
+    const ent=sum(H.filter(e=>inR(e.d)),e=>e.qty||0),entA=sum(H.filter(e=>after(e.d)),e=>e.qty||0);
+    const fin=Math.max(0,stock(p)+soldA+wsA-entA),ini=Math.max(0,fin-ent+sold+ws);
+    if(!ini&&!fin&&!ent&&!sold&&!ws)return;
+    const Si=S.filter(s=>inR(s.date)),imp=sum(Si,s=>s.qty*sPrice(s)),cst=sum(Si,s=>s.qty*sCost(s));
+    rows.push({n:p.name,ini,ent,ws,fin,sold,price:round2(sold?imp/sold:pPrice(p)),cost:round2(sold?cst/sold:pCost(p))})});
+  // productos que se vendieron y ya no existen en el inventario
+  const gone=new Map();state.sales.filter(s=>!seen.has(s.pid)&&inR(s.date)).forEach(s=>{const e=gone.get(s.pid)||{n:s.name,sold:0,imp:0,cst:0};e.sold+=s.qty;e.imp+=s.qty*sPrice(s);e.cst+=s.qty*sCost(s);gone.set(s.pid,e)});
+  gone.forEach(e=>rows.push({n:e.n+' (eliminado)',ini:e.sold,ent:0,ws:0,fin:0,sold:e.sold,price:round2(e.imp/e.sold),cost:round2(e.cst/e.sold)}));
+  rows.sort((x,y)=>x.n.localeCompare(y.n,'es'));
+  const pays={Efectivo:0,Transferencia:0,'Dólares':0};
+  Object.values(state.tickets).forEach(t=>(t.pays||[]).forEach(p=>{if(inR(p.d))pays[p.m]=(pays[p.m]||0)+D(p.amt,t.cur,t.rate)}));
+  state.sales.filter(s=>!s.tk&&inR(s.date)).forEach(s=>pays.Efectivo+=s.qty*sPrice(s));
+  const exps=state.expenses.filter(x=>inR(x.date)).sort((x,y)=>String(x.date).localeCompare(String(y.date)));
+  const loss=sum(state.wastes.filter(w=>inR(w.date)),wLoss);
+  return {from:fromYMD,to:toYMD,rows,pays,exps,loss,label:fromYMD===toYMD?'Día '+dmy(fromYMD):`Del ${dmy(fromYMD)} al ${dmy(toYMD)}`}}
+const BILLS=[5000,2000,1000,500,200,100,50,20,10,5,3,1];
+function cuadreXlsx(C){
+  const X=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const H='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  const cl=i=>{let s='';i++;while(i>0){const m=(i-1)%26;s=String.fromCharCode(65+m)+s;i=Math.floor((i-1)/26)}return s};
+  const R={},MG=['A1:M1','A2:M2'];const put=(ref,cell)=>{const m=ref.match(/^([A-Z]+)(\d+)$/);(R[m[2]]=R[m[2]]||{})[m[1]]=cell};
+  // estilos: 1 título, 2 subtítulo, 3 encabezado, 4 texto, 5 entero, 6 dinero, 7 total texto, 8 total entero, 9 total dinero, 10 título de bloque, 11 casilla para llenar
+  const t=(ref,v,s)=>put(ref,`<c r="${ref}" t="inlineStr" s="${s||4}"><is><t xml:space="preserve">${X(v)}</t></is></c>`);
+  const n=(ref,v,s)=>put(ref,`<c r="${ref}" s="${s||6}"><v>${+v||0}</v></c>`);
+  const f=(ref,fx,v,s)=>put(ref,`<c r="${ref}" s="${s||6}"><f>${X(fx)}</f>${v===undefined||v===null?'':`<v>${+v||0}</v>`}</c>`);
+  const e=(ref,s)=>put(ref,`<c r="${ref}" s="${s}"/>`);
+  const cols=['Producto','Cantidad inicial','Entrada','Merma','Cantidad final','Vendido','Precio','Importe','Pérdida','Precio costo','Ganancia','Ganancia total','Inversión'];
+  t('A1',`Cuadre de ${state.store}`,1);t('A2',`${C.label}. Moneda: ${state.cur}. Generado el ${dmy(todayYMD())}.`,2);
+  cols.forEach((h,i)=>t(cl(i)+'4',h,3));
+  let r=5;const r0=r;let tot={imp:0,loss:0,gan:0,inv:0,sold:0,ws:0};
+  C.rows.forEach(x=>{
+    t('A'+r,x.n,4);n('B'+r,x.ini,5);n('C'+r,x.ent,5);n('D'+r,x.ws,5);n('E'+r,x.fin,5);
+    f('F'+r,`B${r}+C${r}-D${r}-E${r}`,x.sold,5);n('G'+r,x.price,6);
+    const imp=x.sold*x.price,loss=x.ws*x.cost,gan=(x.price-x.cost)*x.sold,inv=x.fin*x.cost;
+    f('H'+r,`F${r}*G${r}`,imp);f('I'+r,`D${r}*J${r}`,loss);n('J'+r,x.cost,6);f('K'+r,`G${r}-J${r}`,x.price-x.cost);f('L'+r,`K${r}*F${r}`,gan);f('M'+r,`E${r}*J${r}`,inv);
+    tot.imp+=imp;tot.loss+=loss;tot.gan+=gan;tot.inv+=inv;tot.sold+=x.sold;tot.ws+=x.ws;r++});
+  if(r===r0){t('A'+r,'Sin movimientos en este periodo',4);r++}
+  const r1=r-1,tr=r;
+  t('A'+tr,'TOTALES',7);['B','C','E','G','J','K'].forEach(c=>e(c+tr,7));
+  f('D'+tr,`SUM(D${r0}:D${r1})`,tot.ws,8);f('F'+tr,`SUM(F${r0}:F${r1})`,tot.sold,8);
+  f('H'+tr,`SUM(H${r0}:H${r1})`,tot.imp,9);f('I'+tr,`SUM(I${r0}:I${r1})`,tot.loss,9);f('L'+tr,`SUM(L${r0}:L${r1})`,tot.gan,9);f('M'+tr,`SUM(M${r0}:M${r1})`,tot.inv,9);
+  // bloques de abajo
+  const b0=tr+3;
+  t('A'+b0,'Cobrado por método de pago',10);
+  const P=Object.entries(C.pays);P.forEach(([m,v],i)=>{t('A'+(b0+1+i),m,4);n('B'+(b0+1+i),round2(v),6)});
+  const pt=b0+1+P.length;t('A'+pt,'Total cobrado',7);f('B'+pt,`SUM(B${b0+1}:B${pt-1})`,sum(P,p=>p[1]),9);
+  const efRow=b0+1+P.findIndex(p=>p[0]==='Efectivo');
+  t('D'+b0,'Gastos',10);
+  C.exps.forEach((x,i)=>{MG.push(`D${b0+1+i}:E${b0+1+i}`);t('D'+(b0+1+i),dmy(ymdOf(x.date))+' '+x.cat+(x.desc?': '+x.desc:''),12);e('E'+(b0+1+i),12);n('F'+(b0+1+i),round2(xAmt(x)),6)});
+  if(!C.exps.length){MG.push(`D${b0+1}:E${b0+1}`);t('D'+(b0+1),'Sin gastos',4);e('E'+(b0+1),4);n('F'+(b0+1),0,6)}
+  const ge=b0+1+Math.max(1,C.exps.length);MG.push(`D${ge}:E${ge}`);t('D'+ge,'Total gastos',7);e('E'+ge,7);f('F'+ge,`SUM(F${b0+1}:F${ge-1})`,sum(C.exps,xAmt),9);
+  t('H'+b0,'Resumen',10);
+  const gas=sum(C.exps,xAmt),RS=[['Importe de las ventas',`H${tr}`,tot.imp],['Ganancia de las ventas',`L${tr}`,tot.gan],['Pérdida por merma',`I${tr}`,tot.loss],['Gastos',`F${ge}`,gas]];
+  RS.forEach(([l,fx,v],i)=>{MG.push(`H${b0+1+i}:I${b0+1+i}`);t('H'+(b0+1+i),l,4);e('I'+(b0+1+i),4);f('J'+(b0+1+i),fx,v)});
+  const rn=b0+1+RS.length;MG.push(`H${rn}:I${rn}`);t('H'+rn,'Ganancia neta',7);e('I'+rn,7);f('J'+rn,`J${b0+2}-J${b0+3}-J${b0+4}`,tot.gan-tot.loss-gas,9);
+  t('L'+b0,'Conteo de billetes',10);t('L'+(b0+1),'Billete',3);t('M'+(b0+1),'Cantidad',3);t('N'+(b0+1),'Total',3);
+  BILLS.forEach((v,i)=>{const rr=b0+2+i;n('L'+rr,v,5);e('M'+rr,11);f('N'+rr,`L${rr}*M${rr}`,0)});
+  const bt=b0+2+BILLS.length;[bt,bt+1,bt+2].forEach(q=>MG.push(`L${q}:M${q}`));t('L'+bt,'Total contado',7);e('M'+bt,7);f('N'+bt,`SUM(N${b0+2}:N${bt-1})`,0,9);
+  t('L'+(bt+1),'Efectivo cobrado',4);e('M'+(bt+1),4);f('N'+(bt+1),efRow>b0?`B${efRow}`:'0',C.pays.Efectivo||0);
+  t('L'+(bt+2),'Diferencia',7);e('M'+(bt+2),7);f('N'+(bt+2),`N${bt}-N${bt+1}`,-(C.pays.Efectivo||0),9);
+  const rowsXml=Object.keys(R).map(Number).sort((a,b)=>a-b).map(k=>{const c=R[k];
+    return `<row r="${k}"${k===4?' ht="32" customHeight="1"':''}>`+Object.keys(c).sort((a,b)=>a.length-b.length||a.localeCompare(b)).map(q=>c[q]).join('')+'</row>'}).join('');
+  const widths=[34,11,10,9,11,10,12,14,12,12,12,14,14,12];
+  const sheet=H+`<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0"><pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="18"/><cols>${widths.map((w,i)=>`<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>${rowsXml}</sheetData><mergeCells count="${MG.length}">${MG.map(m=>`<mergeCell ref="${m}"/>`).join('')}</mergeCells><pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>`;
+  const bd='<border><left style="thin"><color rgb="FFC9CED8"/></left><right style="thin"><color rgb="FFC9CED8"/></right><top style="thin"><color rgb="FFC9CED8"/></top><bottom style="thin"><color rgb="FFC9CED8"/></bottom><diagonal/></border>';
+  const styles=H+`<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00"/></numFmts>
+<fonts count="5"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="16"/><name val="Calibri"/></font><font><sz val="10"/><color rgb="FF6A6F7B"/><name val="Calibri"/></font><font><b/><sz val="12"/><name val="Calibri"/></font></fonts>
+<fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDEE6FB"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFEFF0F2"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFF6D6"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>${bd}</borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="13"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>
+<xf numFmtId="3" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>
+<xf numFmtId="0" fontId="1" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
+<xf numFmtId="3" fontId="1" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>
+<xf numFmtId="164" fontId="1" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>
+<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="3" fontId="0" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1"/>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment wrapText="1" vertical="top"/></xf></cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  return zipStore([
+    {name:'[Content_Types].xml',data:enc8(H+`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`)},
+    {name:'_rels/.rels',data:enc8(H+`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)},
+    {name:'xl/workbook.xml',data:enc8(H+`<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Cuadre" sheetId="1" r:id="rId1"/></sheets><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`)},
+    {name:'xl/_rels/workbook.xml.rels',data:enc8(H+`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`)},
+    {name:'xl/styles.xml',data:enc8(styles)},
+    {name:'xl/worksheets/sheet1.xml',data:enc8(sheet)}])}
+function cuadrePdf(C){
+  const d=pdfDoc({land:true,lines:true}),f0=v=>String(v);
+  d.title(`Cuadre de ${state.store}`,`${C.label}, en ${state.cur}, generado el ${dmy(todayYMD())}`);
+  const tot={imp:0,loss:0,gan:0,inv:0,sold:0,ws:0};
+  const rows=C.rows.map(x=>{const imp=x.sold*x.price,loss=x.ws*x.cost,gan=(x.price-x.cost)*x.sold,inv=x.fin*x.cost;
+    tot.imp+=imp;tot.loss+=loss;tot.gan+=gan;tot.inv+=inv;tot.sold+=x.sold;tot.ws+=x.ws;
+    return [x.n,f0(x.ini),f0(x.ent),f0(x.ws),f0(x.fin),f0(x.sold),fmt(x.price),fmt(imp),fmt(loss),fmt(x.cost),fmt(x.price-x.cost),fmt(gan),fmt(inv)]});
+  rows.push({b:true,c:['TOTALES','','',f0(tot.ws),'',f0(tot.sold),'',fmt(tot.imp),fmt(tot.loss),'','',fmt(tot.gan),fmt(tot.inv)]});
+  d.table([{h:'Producto',w:130},{h:'Inicial',w:42,al:'r'},{h:'Entrada',w:42,al:'r'},{h:'Merma',w:42,al:'r'},{h:'Final',w:42,al:'r'},{h:'Vendido',w:42,al:'r'},{h:'Precio',w:54,al:'r'},{h:'Importe',w:62,al:'r'},{h:'Pérdida',w:50,al:'r'},{h:'Costo',w:54,al:'r'},{h:'Ganancia',w:48,al:'r'},{h:'Gan. total',w:60,al:'r'},{h:'Inversión',w:60,al:'r'}],rows);
+  const gas=sum(C.exps,xAmt);
+  d.h2('Cobrado por método de pago');Object.entries(C.pays).forEach(([m,v])=>d.kv(m,fmt(v)));d.kv('Total cobrado',fmt(sum(Object.values(C.pays),v=>v)));
+  d.h2('Gastos');if(C.exps.length)C.exps.forEach(x=>d.kv(dmy(ymdOf(x.date))+' '+x.cat+(x.desc?': '+x.desc:''),fmt(xAmt(x))));else d.note('Sin gastos en este periodo.');d.kv('Total gastos',fmt(gas));
+  d.h2('Resumen');d.kv('Importe de las ventas',fmt(tot.imp));d.kv('Ganancia de las ventas',sgn(tot.gan));d.kv('Pérdida por merma',fmt(tot.loss));d.kv('Gastos',fmt(gas));d.kv('Ganancia neta',sgn(tot.gan-tot.loss-gas));
+  d.need(14*(BILLS.length+2)+70);d.h2('Conteo de billetes');
+  d.table([{h:'Billete',w:120,al:'r'},{h:'Cantidad',w:120,al:'r'},{h:'Total',w:150,al:'r'}],[...BILLS.map(v=>[fmt(v),'','']),{b:true,c:['Total contado','','']}]);
+  d.kv('Efectivo cobrado',fmt(C.pays.Efectivo||0));d.kv('Diferencia (contado menos cobrado)','');
+  return d.build()}
+let CQ={mode:'day',day:'',from:'',to:''};
+function cuadreDlg(fmtk){const t=todayYMD();CQ.day=CQ.day||t;CQ.from=CQ.from||t;CQ.to=CQ.to||t;
+  open(`<form class="dlg" id="cqf" role="dialog" aria-label="Exportar cuadre"><h2>Exportar cuadre en ${fmtk==='pdf'?'PDF':'Excel'}</h2>
+   <p class="mut" style="margin-top:-6px">Por producto: cantidad inicial, entrada, merma, cantidad final, vendido, importe, ganancia e inversión, con lo cobrado, los gastos y el conteo de billetes.</p>
+   <div class="seg" style="display:flex;margin-bottom:14px">${[['day','Un día'],['range','Rango de fechas']].map(([k,l])=>`<button type="button" style="flex:1" data-cq="${k}" class="${CQ.mode===k?'on':''}">${l}</button>`).join('')}</div>
+   <div id="cqd">${cqFields()}</div>
+   <div class="acts"><button type="button" class="b" data-a="x">Cancelar</button><button class="b bp">Guardar ${fmtk==='pdf'?'PDF':'Excel'}</button></div></form>`);
+  const f=$('#cqf');
+  f.onclick=e=>{const b=e.target.closest('[data-cq]');if(!b)return;CQ.mode=b.dataset.cq;f.querySelectorAll('[data-cq]').forEach(x=>x.classList.toggle('on',x===b));$('#cqd').innerHTML=cqFields()};
+  f.onchange=e=>{const el=e.target;if(el.id==='cqday')CQ.day=el.value;if(el.id==='cqfrom')CQ.from=el.value;if(el.id==='cqto')CQ.to=el.value};
+  f.onsubmit=e=>{e.preventDefault();let a,b;if(CQ.mode==='day'){a=b=CQ.day}else{a=CQ.from;b=CQ.to;if(a>b)[a,b]=[b,a]}
+    if(!a||!b)return toast('Elige las fechas');
+    const C=cuadreData(a,b),name=`cuadre-${slugTienda()}-${a===b?a:a+'-al-'+b}`;close();
+    if(fmtk==='pdf')saveFile(name+'.pdf',cuadrePdf(C),'application/pdf');else saveFile(name+'.xlsx',cuadreXlsx(C),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')}}
+const cqFields=()=>CQ.mode==='day'?`<div class="fld"><label for="cqday">Día</label><input class="inp" type="date" id="cqday" value="${CQ.day}" max="${todayYMD()}"></div>`
+  :`<div class="two"><div class="fld"><label for="cqfrom">Desde</label><input class="inp" type="date" id="cqfrom" value="${CQ.from}" max="${todayYMD()}"></div><div class="fld"><label for="cqto">Hasta</label><input class="inp" type="date" id="cqto" value="${CQ.to}" max="${todayYMD()}"></div></div>`;
+
 /* ---------- exportar ---------- */
 const stamp=()=>todayYMD();
 function exportar(k){
@@ -967,6 +1166,11 @@ document.addEventListener('click',async e=>{
       else{const tk=state.tickets[id];tkLines(tk).forEach(s=>{restoreLine(s);pullSale(s.id)});state.sales=state.sales.filter(s=>s.tk!==id);delete state.tickets[id]}
       save();render();toast('Venta anulada y stock restaurado')},true);
     case 'exp':return exportar(id);
+    case 'cuadre':return cuadreDlg(id);
+    case 'waste':return wasteDlg(id);
+    case 'undowaste':{const w=state.wastes.find(x=>x.id===id);return ask('¿Deshacer esta merma?',`Vuelven ${w.qty} unidades de ${w.name} al stock.`,'Deshacer',()=>{undoWaste(w);save();render();toast('Merma deshecha')},true)}
+    case 'expense':return expenseDlg();
+    case 'delexp':return ask('¿Borrar este gasto?','Se quita en todos los equipos.','Borrar',()=>{state.expenses=state.expenses.filter(x=>x.id!==id);save();render();toast('Gasto borrado')},true);
     case 'theme':cfg.theme=id;saveCfg();return render();
     case 'paper':cfg.paper=id;saveCfg();return render();
     case 'tg':cfg[id]=!cfg[id];saveCfg();return render();
