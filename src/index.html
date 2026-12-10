@@ -309,7 +309,7 @@ async function sync(){
       const {error}=await sb.rpc('sync_push',{p_store:sid,p_docs:part.map(u=>u.deleted?{kind:u.kind,id:u.id,deleted:true}:{kind:u.kind,id:u.id,data:u.data})});
       if(error)throw error;
       part.forEach(u=>{if(u.deleted)delete sy.h[u.k];else sy.h[u.k]=u.h})}
-    // 2) bajar lo que cambió en otros equipos (productos y ventas; merma y gastos)
+    // 2) bajar lo que cambió en otros equipos (productos y ventas; pérdidas y gastos)
     let changed=false;const fresh=[],firstSync=!sy.done;
     for(const [table,ck] of [['sync_docs','cursor'],['sync_records','cursor2']]){
     let after=sy[ck]?new Date(new Date(sy[ck]).getTime()-10000).toISOString():null,maxAt=sy[ck];
@@ -1035,7 +1035,7 @@ function importApply(){
     if(x.qty)pushHist(p,'Reabastecimiento',x.qty);n++});
   IMP=null;save();close();view='inventario';render();toast(`Listo: ${n} productos agregados o actualizados`)}
 
-/* ---------- merma ---------- */
+/* ---------- pérdidas ---------- */
 const wLoss=w=>w.qty*D(w.cost,w.cur,w.rate);
 const xAmt=x=>D(x.amount,x.cur,x.rate);
 const REASONS=['Se rompió','Se venció','Se perdió','Otro'];
@@ -1114,7 +1114,7 @@ function cuadreXlsx(C){
   const n=(ref,v,s)=>put(ref,`<c r="${ref}" s="${s||6}"><v>${+v||0}</v></c>`);
   const f=(ref,fx,v,s)=>put(ref,`<c r="${ref}" s="${s||6}"><f>${X(fx)}</f>${v===undefined||v===null?'':`<v>${+v||0}</v>`}</c>`);
   const e=(ref,s)=>put(ref,`<c r="${ref}" s="${s}"/>`);
-  const cols=['Producto','Cantidad inicial','Entrada','Merma','Cantidad final','Vendido','Precio','Importe','Pérdida','Precio costo','Ganancia','Ganancia total','Inversión'];
+  const cols=['Producto','Cantidad inicial','Entrada','Pérdida','Cantidad final','Vendido','Precio','Importe','Costo pérdida','Precio costo','Ganancia','Ganancia total','Inversión'];
   t('A1',`Cuadre de ${state.store}`,1);t('A2',`${C.label}. Moneda: ${state.cur}. Generado el ${dmy(todayYMD())}.`,2);
   cols.forEach((h,i)=>t(cl(i)+'4',h,3));
   let r=5;const r0=r;let tot={imp:0,loss:0,gan:0,inv:0,sold:0,ws:0};
@@ -1140,7 +1140,7 @@ function cuadreXlsx(C){
   if(!C.exps.length){MG.push(`D${b0+1}:E${b0+1}`);t('D'+(b0+1),'Sin gastos',4);e('E'+(b0+1),4);n('F'+(b0+1),0,6)}
   const ge=b0+1+Math.max(1,C.exps.length);MG.push(`D${ge}:E${ge}`);t('D'+ge,'Total gastos',7);e('E'+ge,7);f('F'+ge,`SUM(F${b0+1}:F${ge-1})`,sum(C.exps,xAmt),9);
   t('H'+b0,'Resumen',10);
-  const gas=sum(C.exps,xAmt),RS=[['Importe de las ventas',`H${tr}`,tot.imp],['Ganancia de las ventas',`L${tr}`,tot.gan],['Pérdida por merma',`I${tr}`,tot.loss],['Gastos',`F${ge}`,gas]];
+  const gas=sum(C.exps,xAmt),RS=[['Importe de las ventas',`H${tr}`,tot.imp],['Ganancia de las ventas',`L${tr}`,tot.gan],['Pérdidas',`I${tr}`,tot.loss],['Gastos',`F${ge}`,gas]];
   RS.forEach(([l,fx,v],i)=>{MG.push(`H${b0+1+i}:I${b0+1+i}`);t('H'+(b0+1+i),l,4);e('I'+(b0+1+i),4);f('J'+(b0+1+i),fx,v)});
   const rn=b0+1+RS.length;MG.push(`H${rn}:I${rn}`);t('H'+rn,'Ganancia neta',7);e('I'+rn,7);f('J'+rn,`J${b0+2}-J${b0+3}-J${b0+4}`,tot.gan-tot.loss-gas,9);
   t('L'+b0,'Conteo de billetes',10);t('L'+(b0+1),'Billete',3);t('M'+(b0+1),'Cantidad',3);t('N'+(b0+1),'Total',3);
@@ -1187,11 +1187,11 @@ function cuadrePdf(C){
     tot.imp+=imp;tot.loss+=loss;tot.gan+=gan;tot.inv+=inv;tot.sold+=x.sold;tot.ws+=x.ws;
     return [x.n,f0(x.ini),f0(x.ent),f0(x.ws),f0(x.fin),f0(x.sold),fmt(x.price),fmt(imp),fmt(loss),fmt(x.cost),fmt(x.price-x.cost),fmt(gan),fmt(inv)]});
   rows.push({b:true,c:['TOTALES','','',f0(tot.ws),'',f0(tot.sold),'',fmt(tot.imp),fmt(tot.loss),'','',fmt(tot.gan),fmt(tot.inv)]});
-  d.table([{h:'Producto',w:130},{h:'Inicial',w:42,al:'r'},{h:'Entrada',w:42,al:'r'},{h:'Merma',w:42,al:'r'},{h:'Final',w:42,al:'r'},{h:'Vendido',w:42,al:'r'},{h:'Precio',w:54,al:'r'},{h:'Importe',w:62,al:'r'},{h:'Pérdida',w:50,al:'r'},{h:'Costo',w:54,al:'r'},{h:'Ganancia',w:48,al:'r'},{h:'Gan. total',w:60,al:'r'},{h:'Inversión',w:60,al:'r'}],rows);
+  d.table([{h:'Producto',w:130},{h:'Inicial',w:42,al:'r'},{h:'Entrada',w:42,al:'r'},{h:'Pérdida',w:42,al:'r'},{h:'Final',w:42,al:'r'},{h:'Vendido',w:42,al:'r'},{h:'Precio',w:54,al:'r'},{h:'Importe',w:62,al:'r'},{h:'Costo pérd.',w:50,al:'r'},{h:'Costo',w:54,al:'r'},{h:'Ganancia',w:48,al:'r'},{h:'Gan. total',w:60,al:'r'},{h:'Inversión',w:60,al:'r'}],rows);
   const gas=sum(C.exps,xAmt);
   d.h2('Cobrado por método de pago');Object.entries(C.pays).forEach(([m,v])=>d.kv(m,fmt(v)));d.kv('Total cobrado',fmt(sum(Object.values(C.pays),v=>v)));
   d.h2('Gastos');if(C.exps.length)C.exps.forEach(x=>d.kv(dmy(ymdOf(x.date))+' '+x.cat+(x.desc?': '+x.desc:''),fmt(xAmt(x))));else d.note('Sin gastos en este periodo.');d.kv('Total gastos',fmt(gas));
-  d.h2('Resumen');d.kv('Importe de las ventas',fmt(tot.imp));d.kv('Ganancia de las ventas',sgn(tot.gan));d.kv('Pérdida por merma',fmt(tot.loss));d.kv('Gastos',fmt(gas));d.kv('Ganancia neta',sgn(tot.gan-tot.loss-gas));
+  d.h2('Resumen');d.kv('Importe de las ventas',fmt(tot.imp));d.kv('Ganancia de las ventas',sgn(tot.gan));d.kv('Pérdidas',fmt(tot.loss));d.kv('Gastos',fmt(gas));d.kv('Ganancia neta',sgn(tot.gan-tot.loss-gas));
   d.need(14*(BILLS.length+2)+70);d.h2('Conteo de billetes');
   d.table([{h:'Billete',w:120,al:'r'},{h:'Cantidad',w:120,al:'r'},{h:'Total',w:150,al:'r'}],[...BILLS.map(v=>[fmt(v),'','']),{b:true,c:['Total contado','','']}]);
   d.kv('Efectivo cobrado',fmt(C.pays.Efectivo||0));d.kv('Diferencia (contado menos cobrado)','');
@@ -1199,7 +1199,7 @@ function cuadrePdf(C){
 let CQ={mode:'day',day:'',from:'',to:''};
 function cuadreDlg(fmtk){const t=todayYMD();CQ.day=CQ.day||t;CQ.from=CQ.from||t;CQ.to=CQ.to||t;
   open(`<form class="dlg" id="cqf" role="dialog" aria-label="Exportar cuadre"><h2>Exportar cuadre en ${fmtk==='pdf'?'PDF':'Excel'}</h2>
-   <p class="mut" style="margin-top:-6px">Por producto: cantidad inicial, entrada, merma, cantidad final, vendido, importe, ganancia e inversión, con lo cobrado, los gastos y el conteo de billetes.</p>
+   <p class="mut" style="margin-top:-6px">Por producto: cantidad inicial, entrada, pérdida, cantidad final, vendido, importe, ganancia e inversión, con lo cobrado, los gastos y el conteo de billetes.</p>
    <div class="seg" style="display:flex;margin-bottom:14px">${[['day','Un día'],['range','Rango de fechas']].map(([k,l])=>`<button type="button" style="flex:1" data-cq="${k}" class="${CQ.mode===k?'on':''}">${l}</button>`).join('')}</div>
    <div id="cqd">${cqFields()}</div>
    <div class="acts"><button type="button" class="b" data-a="x">Cancelar</button><button class="b bp">Guardar ${fmtk==='pdf'?'PDF':'Excel'}</button></div></form>`);
