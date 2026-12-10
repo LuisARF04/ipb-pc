@@ -191,7 +191,9 @@ function addLot(v,qty,cost,cur){cur=cur||state.cur;
 function cv(v,from,to,rate){v=+v||0;if(!from||!to||from===to)return v;const r=rate||RATE;if(!r)return v;return from==='USD'?v*r:v/r}
 const D=(v,from,rate)=>cv(v,from||state.cur,state.cur,rate);
 const pPrice=p=>round2(D(p.price,p.priceCur));
-const pCost=p=>round2(D(p.cost,p.costCur,p.costRate));
+// costo que se muestra: promedio de todos los lotes que quedan en stock (si no queda nada, el último costo)
+function pCost(p){const L=(p.variants||[]).flatMap(v=>v.lots||[]).filter(l=>l.qty>0),q=sum(L,l=>l.qty);
+  return q?round2(sum(L,l=>l.qty*lCost(l,p))/q):round2(D(p.cost,p.costCur,p.costRate))}
 const lCost=(l,p)=>D(l.cost,l.costCur||(p&&p.costCur),l.rate||(p&&p.costRate));
 const sPrice=s=>D(s.price,s.cur,s.rate);
 const sCost=s=>D(s.cost,s.cur,s.rate);
@@ -571,6 +573,8 @@ function homeHTML(){
   const dl=debts(),debt=sum(dl,tkDebtD),low=lowList(),rec=groupSales(state.sales).slice(0,6);
   const days=[...Array(7)].map((_,i)=>{const a=sod()-(6-i)*864e5;return{l:new Date(a).toLocaleDateString('es-ES',{weekday:'short'}).replace('.',''),v:sum(state.sales.filter(s=>{const t=new Date(s.date).getTime();return t>=a&&t<a+864e5}),sProf),t:i===6}});
   const mx=Math.max(1,...days.map(d=>Math.abs(d.v)));
+  const units0=sum(state.products,stock),stockCost=sum(state.products,p=>sum(p.variants||[],v=>sum(v.lots||[],l=>l.qty*lCost(l,p)))),stockVal=sum(state.products,p=>pPrice(p)*stock(p));
+  const invested=sum(state.sales,s=>s.qty*sCost(s))+stockCost,pct=invested?Math.min(100,sum(state.sales,sRev)/invested*100):0;
   return `${roleNote()}<div class="hd"><div><p>${new Date().toLocaleDateString('es-ES',{weekday:'long',day:'numeric',month:'long'})}</p><h1>Inicio</h1></div>
    ${periodSeg(per,'per',[['today','Hoy'],['7','7 días'],['month','Este mes'],['all','Todo']])}
    <button class="b bp" data-a="newsale">+ Nueva venta <span style="opacity:.7;font-weight:400">F2</span></button></div>
@@ -579,6 +583,12 @@ function homeHTML(){
    <div class="card pad kpi"><p>Ganancia</p><b class="${prof>=0?'good':'bad'}">${sgn(prof)}</b></div>
    <div class="card pad kpi"><p>Artículos vendidos</p><b>${units}</b></div>
    <div class="card pad kpi"><p>Por cobrar</p><b class="${debt>0?'bad':''}">${fmt(debt)}</b></div></div>
+  <section class="card pad"><div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:12px"><h2>Tu inventario</h2>
+    <span class="mut" style="font-size:14px">${invested?(pct>=100?'Ya recuperaste todo lo que invertiste':`Capital recuperado: ${Math.round(pct)} % de ${money(invested)}`):'Agrega productos para ver tu avance'}</span></div>
+   <div style="height:8px;background:var(--line2);border-radius:99px;margin-bottom:16px"><div style="height:100%;width:${pct}%;background:var(--good);border-radius:99px"></div></div>
+   <div class="kpis">
+    <div class="kpi"><p>Unidades en stock</p><b>${units0}</b></div><div class="kpi"><p>Productos</p><b>${state.products.length}</b></div>
+    <div class="kpi"><p>Invertido en stock</p><b>${fmt(stockCost)} <small>${esc(state.cur)}</small></b></div><div class="kpi"><p>Ganancia por vender</p><b class="${stockVal-stockCost>=0?'good':'bad'}">${sgn(stockVal-stockCost)}</b></div></div></section>
   <div class="row2">
    <section class="card pad" style="flex:3 1 620px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><h2>Últimas ventas</h2><button class="b bs" data-a="go" data-id="ventas">Ver todas</button></div>${salesTable(rec,false,true)}</section>
    <section class="card pad" style="flex:1 1 280px;display:flex;flex-direction:column;gap:10px">
@@ -634,13 +644,13 @@ function repHTML(){
    <button class="b" data-a="cuadre" data-id="pdf">Cuadre en PDF</button><button class="b" data-a="cuadre" data-id="xlsx">Cuadre en Excel</button></div>
   <div class="kpis"><div class="card pad kpi"><p>Ventas</p><b>${R.E.length}</b></div><div class="card pad kpi"><p>Dinero recaudado</p><b>${fmt(R.rev)} <small>${esc(state.cur)}</small></b></div>
    <div class="card pad kpi"><p>Ganancia</p><b class="${R.prof>=0?'good':'bad'}">${sgn(R.prof)}</b></div><div class="card pad kpi"><p>Margen</p><b>${R.rev>0?fmt(R.prof/R.rev*100):0} %</b></div>
-   <div class="card pad kpi"><p>Pérdida por merma</p><b class="${loss>0?'bad':''}">${fmt(loss)}</b></div><div class="card pad kpi"><p>Gastos</p><b class="${spent>0?'bad':''}">${fmt(spent)}</b></div>
+   <div class="card pad kpi"><p>Pérdidas</p><b class="${loss>0?'bad':''}">${fmt(loss)}</b></div><div class="card pad kpi"><p>Gastos</p><b class="${spent>0?'bad':''}">${fmt(spent)}</b></div>
    <div class="card pad kpi" style="background:var(--ink);border-color:var(--ink)"><p style="color:var(--bg);opacity:.75">Ganancia neta</p><b style="color:var(--bg)">${sgn(net)}</b></div>
    <div class="card pad kpi"><p>Invertido en stock</p><b>${fmt(R.stockCost)}</b></div><div class="card pad kpi"><p>Por cobrar</p><b class="${R.debtTot>0?'bad':''}">${fmt(R.debtTot)}</b></div></div>
   <div class="row2"><section class="card pad" style="flex:1 1 460px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><h2>Gastos</h2>${canManage()?'<button class="b bs bp" data-a="expense">+ Gasto</button>':''}</div>
     ${X.length?`<table><tbody>${X.map(x=>`<tr><td class="mut" style="width:90px">${fdate(x.date).split(',')[0]}</td><td><b style="font-weight:600">${esc(x.cat)}</b>${x.desc?` <span class="mut">${esc(x.desc)}</span>`:''}</td><td class="r"><b>${fmt(xAmt(x))}</b></td><td class="r" style="width:50px">${canManage()?`<button class="ib" data-a="delexp" data-id="${esc(x.id)}" aria-label="Borrar gasto">${ic('x',16)}</button>`:''}</td></tr>`).join('')}</tbody></table>`:'<p class="note">Sin gastos en este periodo.</p>'}</section>
-   <section class="card pad" style="flex:1 1 460px"><h2 style="margin-bottom:8px">Merma</h2>
-    ${W.length?`<table><tbody>${W.map(w=>`<tr><td class="mut" style="width:90px">${fdate(w.date).split(',')[0]}</td><td><b style="font-weight:600">${esc(w.name)}</b> <span class="mut">(${esc(w.variant)}) x${w.qty}, ${esc(w.reason||'')}</span></td><td class="r bad">${fmt(wLoss(w))}</td><td class="r" style="width:50px">${canManage()?`<button class="ib" data-a="undowaste" data-id="${esc(w.id)}" aria-label="Deshacer merma" title="Deshacer y devolver al stock">${ic('x',16)}</button>`:''}</td></tr>`).join('')}</tbody></table>`:'<p class="note">Sin merma en este periodo. Se registra desde cada producto.</p>'}</section></div>
+   <section class="card pad" style="flex:1 1 460px"><h2 style="margin-bottom:8px">Pérdidas</h2>
+    ${W.length?`<table><tbody>${W.map(w=>`<tr><td class="mut" style="width:90px">${fdate(w.date).split(',')[0]}</td><td><b style="font-weight:600">${esc(w.name)}</b> <span class="mut">(${esc(w.variant)}) x${w.qty}, ${esc(w.reason||'')}</span></td><td class="r bad">${fmt(wLoss(w))}</td><td class="r" style="width:50px">${canManage()?`<button class="ib" data-a="undowaste" data-id="${esc(w.id)}" aria-label="Deshacer pérdida" title="Deshacer y devolver al stock">${ic('x',16)}</button>`:''}</td></tr>`).join('')}</tbody></table>`:'<p class="note">Sin pérdidas en este periodo. Se registran desde cada producto con Registrar pérdida.</p>'}</section></div>
   <div class="row2"><section class="card pad" style="flex:1 1 460px"><h2 style="margin-bottom:8px">Lo más rentable</h2>${T.length?T.map(t=>bar(t.n,t.g,mx,sgn(t.g))).join(''):'<p class="note">Sin ventas en este periodo.</p>'}</section>
    <section class="card pad" style="flex:1 1 320px"><h2 style="margin-bottom:8px">Cobrado por método de pago</h2>${P.length?P.map(p=>bar(p[0],p[1],pm,fmt(p[1]))).join(''):'<p class="note">Sin cobros en este periodo.</p>'}</section></div>`}
 
@@ -733,7 +743,7 @@ function prodDlg(id){const p=prod(id);if(!p)return;
    ${p.desc?`<p style="margin:0 0 14px">${esc(p.desc)}</p>`:''}
    <table><thead><tr><th>Variante</th><th class="r">Stock</th><th style="width:300px"></th></tr></thead><tbody>${p.variants.map(v=>`<tr><td>${esc(vlabel(v))}</td><td class="r ${v.qty?'':'bad'}">${v.qty||'Agotado'}</td><td class="r">${v.qty?`<div style="display:flex;gap:8px;justify-content:flex-end;align-items:center"><input class="inp" type="number" min="1" max="${v.qty}" value="1" id="aq-${esc(v.id)}" style="width:80px;height:36px" aria-label="Cantidad"><button class="b bs bp" data-a="addcart" data-id="${esc(p.id)}" data-v="${esc(v.id)}">Añadir a la venta</button></div>`:''}</td></tr>`).join('')}</tbody></table>
    ${groups.length>1?`<p class="note" style="margin-top:10px">Este producto tiene ${groups.length} lotes con distinto costo. Al vender se descuenta primero del lote más antiguo.</p>`:''}
-   <div class="acts" style="margin-top:16px">${canManage()?`<button class="b bd" data-a="delprod" data-id="${esc(p.id)}">Eliminar</button><button class="b" data-a="waste" data-id="${esc(p.id)}" ${stock(p)?'':'disabled'}>Registrar merma</button><button class="b" data-a="restock" data-id="${esc(p.id)}">Reabastecer</button><button class="b" data-a="editprod" data-id="${esc(p.id)}">Editar</button>`:''}<button class="b" data-a="newsale">Ir a la venta (${sum((CK||{lines:[]}).lines,l=>l.qty)})</button></div></div>`)}
+   <div class="acts" style="margin-top:16px">${canManage()?`<button class="b bd" data-a="delprod" data-id="${esc(p.id)}">Eliminar</button><button class="b" data-a="waste" data-id="${esc(p.id)}" ${stock(p)?'':'disabled'}>Registrar pérdida</button><button class="b" data-a="restock" data-id="${esc(p.id)}">Reabastecer</button><button class="b" data-a="editprod" data-id="${esc(p.id)}">Editar</button>`:''}<button class="b" data-a="newsale">Ir a la venta (${sum((CK||{lines:[]}).lines,l=>l.qty)})</button></div></div>`)}
 
 let PF=null; // borrador del formulario de producto
 function prodForm(id){const p=id?prod(id):null;
@@ -1029,7 +1039,7 @@ const wLoss=w=>w.qty*D(w.cost,w.cur,w.rate);
 const xAmt=x=>D(x.amount,x.cur,x.rate);
 const REASONS=['Se rompió','Se venció','Se perdió','Otro'];
 function wasteDlg(id){const p=prod(id);if(!p)return;
-  open(`<form class="dlg" id="wf2" role="dialog" aria-label="Registrar merma"><h2>Registrar merma</h2><p class="mut" style="margin-top:-6px">Saca del stock unidades de ${esc(p.name)} que ya no se pueden vender. Su costo cuenta como pérdida.</p>
+  open(`<form class="dlg" id="wf2" role="dialog" aria-label="Registrar pérdida"><h2>Registrar pérdida</h2><p class="mut" style="margin-top:-6px">Saca del stock unidades de ${esc(p.name)} que ya no se pueden vender. Su costo cuenta como pérdida.</p>
    <div class="two"><div class="fld"><label for="wv">Variante</label><select class="inp" id="wv">${p.variants.filter(v=>v.qty>0).map(v=>`<option value="${esc(v.id)}">${esc(vlabel(v))} (hay ${v.qty})</option>`).join('')}</select></div>
     <div class="fld"><label for="wq">Cantidad</label><input class="inp" id="wq" type="number" min="1" value="1" autofocus></div></div>
    <div class="two"><div class="fld"><label for="wr">Motivo</label><select class="inp" id="wr">${REASONS.map(r=>`<option>${r}</option>`).join('')}</select></div>
@@ -1044,7 +1054,7 @@ function wasteDlg(id){const p=prod(id);if(!p)return;
     const ymd=$('#wd').value,now=new Date();let when=now;if(ymd&&ymd<todayYMD()){const [y,m,d]=ymd.split('-').map(Number);when=new Date(y,m-1,d,now.getHours(),now.getMinutes())}
     const note=$('#wn').value.trim();
     state.wastes.push({id:uid(),date:when.toISOString(),pid:p.id,vid:v.id,name:p.name,variant:vlabel(v),qty:q,cost:round2(cost/q),cur:state.cur,rate:RATE||null,reason:$('#wr').value+(note?': '+note:''),lots,by:cfg.device||'PC'});
-    save();close();render();toast(`Merma registrada: ${q} de ${p.name}`)}}
+    save();close();render();toast(`Pérdida registrada: ${q} de ${p.name}`)}}
 function undoWaste(w){const p=prod(w.pid),v=p&&p.variants.find(x=>x.id===w.vid);
   if(v){(w.lots||[]).forEach(t=>{let l=v.lots.find(x=>x.id===t.lotId);if(!l){l={id:t.lotId||uid(),cost:t.cost,costCur:t.costCur,rate:t.rate,qty:0};v.lots.push(l)}l.qty+=t.qty});
     if(!(w.lots||[]).length)addLot(v,w.qty,w.cost,w.cur);v.qty=sum(v.lots,l=>l.qty)}
@@ -1302,7 +1312,7 @@ document.addEventListener('click',async e=>{
     case 'impick':return $('#xlsfile').click();
     case 'impok':return importApply();
     case 'waste':return wasteDlg(id);
-    case 'undowaste':{const w=state.wastes.find(x=>x.id===id);return ask('¿Deshacer esta merma?',`Vuelven ${w.qty} unidades de ${w.name} al stock.`,'Deshacer',()=>{undoWaste(w);save();render();toast('Merma deshecha')},true)}
+    case 'undowaste':{const w=state.wastes.find(x=>x.id===id);return ask('¿Deshacer esta pérdida?',`Vuelven ${w.qty} unidades de ${w.name} al stock.`,'Deshacer',()=>{undoWaste(w);save();render();toast('Pérdida deshecha')},true)}
     case 'expense':return expenseDlg();
     case 'delexp':return ask('¿Borrar este gasto?','Se quita en todos los equipos.','Borrar',()=>{state.expenses=state.expenses.filter(x=>x.id!==id);save();render();toast('Gasto borrado')},true);
     case 'theme':cfg.theme=id;saveCfg();return render();
@@ -1348,6 +1358,8 @@ setInterval(()=>{if(document.visibilityState==='visible')sync()},20000);
   const st=stores.find(s=>s.id===cfg.active)||stores[0];
   if(st&&!cfg.pending)loadStore(st);
   render();refreshRate();if(curStore)sync();
+  // mostrar la ventana ya dibujada (arranca oculta para no enseñar un fondo blanco)
+  try{if(TAURI&&TAURI.window)requestAnimationFrame(()=>requestAnimationFrame(()=>{const w=TAURI.window.getCurrentWindow();w.show();w.setFocus()}))}catch(e){}
 })();
 }
 </script>

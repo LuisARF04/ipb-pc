@@ -72,6 +72,17 @@ pub fn run() {
                 tray = tray.icon(icono.clone());
             }
             tray.build(app)?;
+            // la ventana arranca oculta y la página la muestra cuando ya está dibujada
+            // (así no se ve un destello blanco); por si algo falla, se muestra igual a los 4 s
+            let h0 = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                if let Some(w) = h0.get_webview_window("main") {
+                    if !w.is_visible().unwrap_or(true) {
+                        let _ = w.show();
+                    }
+                }
+            });
             // cada 20 s avisa a la página que sincronice, aunque la ventana esté oculta
             let h = app.handle().clone();
             std::thread::spawn(move || loop {
