@@ -159,7 +159,7 @@ function toast(m){const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeou
 const LS={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){toast('No se pudo guardar en este equipo: falta espacio');return false}}};
 
 /* ---------- configuración de esta PC ---------- */
-let cfg=Object.assign({theme:'auto',ticket:true,askTicket:true,paper:'Media carta',device:'',active:null,pending:null},LS.get('tpc_cfg',{}));
+let cfg=Object.assign({theme:'auto',ticket:true,askTicket:true,paper:'Media carta',device:'',active:null,pending:null,notify:true,trayTold:false},LS.get('tpc_cfg',{}));
 const saveCfg=()=>LS.set('tpc_cfg',cfg);
 let stores=LS.get('tpc_stores',[]); // [{id,name,role,cur,isOwner,lost}]
 const saveStores=()=>LS.set('tpc_stores',stores);
@@ -307,7 +307,7 @@ async function sync(){
       if(error)throw error;
       part.forEach(u=>{if(u.deleted)delete sy.h[u.k];else sy.h[u.k]=u.h})}
     // 2) bajar lo que cambió en otros equipos (productos y ventas; merma y gastos)
-    let changed=false;
+    let changed=false;const fresh=[],firstSync=!sy.done;
     for(const [table,ck] of [['sync_docs','cursor'],['sync_records','cursor2']]){
     let after=sy[ck]?new Date(new Date(sy[ck]).getTime()-10000).toISOString():null,maxAt=sy[ck];
     for(let guard=0;guard<200;guard++){
@@ -321,13 +321,16 @@ async function sync(){
         const rh=hash(r.data);
         if(lh===rh){sy.h[k]=rh;continue}
         if(loc&&lh!==sy.h[k])continue; // cambio hecho aquí que aún no se subió: se queda el de aquí
+        if(r.kind==='ticket'&&!loc&&!firstSync)fresh.push(r.id);
         applyDoc(r.kind,r.data);sy.h[k]=rh;changed=true}
       if(rows.length){const last=rows[rows.length-1].updated_at;if(!maxAt||last>maxAt)maxAt=last;after=last}
       if(rows.length<1000)break}
     sy[ck]=maxAt}
+    sy.done=true;
     if(changed){state.sales.sort((a,b)=>String(b.date).localeCompare(String(a.date)));migrateLots()}
     LS.set('tpc_data_'+sid,dataOf(st));
     SY.at=Date.now();SY.err='';SY.pending=0;
+    if(st===state)fresh.forEach(saleNotice);
     if((changed||metaChanged)&&!$('#dlg').innerHTML)render();else paintSync();
   }catch(e){SY.err=String(e&&e.message||e);paintSync()}
   finally{SY.busy=false;paintSync();if(SY.again){SY.again=false;setTimeout(sync,300)}}
@@ -654,6 +657,7 @@ function cfgHTML(){
     <div class="sw2"><div><b>Ticket de prueba</b><p>Abre la ventana de impresión de Windows.</p></div><button class="b" data-a="tktest">Imprimir prueba</button></div>`:''}</section>
    <section class="card pad sec"><h2>Esta PC</h2>
     <div class="sw2"><div><b>Nombre de esta PC</b><p>Se ve en las solicitudes y en la columna "Vendió".</p></div><input class="inp" id="devname" style="width:220px" value="${esc(cfg.device)}" placeholder="Ej. PC del mostrador"></div>
+    <div class="sw2"><div><b>Avisar de ventas de otros equipos</b><p>Notificación de Windows cuando se vende en el móvil o en otra PC. Al cerrar con la X, el programa sigue junto al reloj.</p></div><div style="display:flex;gap:10px;align-items:center"><button class="b bs" data-a="nottest">Probar</button>${`<button class="tg ${cfg.notify?'on':''}" data-a="tg" data-id="notify" role="switch" aria-checked="${cfg.notify}" aria-label="Avisar de ventas"></button>`}</div></div>
     <div class="sw2"><div><b>Sincronización</b><p>${SY.at?'Última vez a las '+fhm(new Date(SY.at).toISOString()):'Todavía no se ha sincronizado'}${pendingCount()?`, ${pendingCount()} cambios por subir`:''}${SY.err?'. Error: '+esc(SY.err):''}</p></div><button class="b" data-a="syncnow">Sincronizar ahora</button></div>
     <div class="sw2"><div><b>Versión</b><p>${esc(APP_VERSION)}</p></div><button class="b" data-a="upd">Buscar actualización</button></div></section>
   </div><div style="flex:1 1 460px;display:flex;flex-direction:column;gap:18px">
@@ -1210,6 +1214,23 @@ function exportar(k){
     d.table([{h:'Producto',w:200},{h:'Categoría',w:105},{h:'Stock',w:50,al:'r'},{h:'Costo',w:80,al:'r'},{h:'Precio',w:80,al:'r'}],L.map(p=>[p.name,p.cat,String(stock(p)),fmt(pCost(p)),fmt(pPrice(p))]));
     return saveFile(`inventario-${slugTienda()}-${stamp()}.pdf`,d.build(),'application/pdf')}}
 
+
+/* ---------- avisos de ventas hechas en otro equipo ---------- */
+async function notifyPC(title,body){
+  if(!cfg.notify)return;
+  try{const N=TAURI&&TAURI.notification;
+    if(N){let ok=await N.isPermissionGranted();if(!ok)ok=(await N.requestPermission())==='granted';if(ok)N.sendNotification({title,body});return}
+    if('Notification' in window){if(Notification.permission==='default')await Notification.requestPermission();if(Notification.permission==='granted')new Notification(title,{body})}}catch(e){}}
+function saleNotice(tid){const t=state.tickets[tid];if(!t)return;
+  if(Date.now()-new Date(t.date).getTime()>6*3600*1000)return; // ventas viejas que recién llegan no avisan
+  const L=tkLines(t),names=L.map(s=>s.qty>1?`${s.name} x${s.qty}`:s.name),what=names.length<=3?names.join(', '):names.slice(0,3).join(', ')+` y ${names.length-3} más`;
+  notifyPC(`Nueva venta en ${state.store}`,`${money(D(t.total,t.cur,t.rate))}${what?': '+what:''}. Vendió: ${t.by||'Móvil'}${t.fiado?' (a deber)':''}`);
+  toast(`Nueva venta desde ${t.by||'el móvil'}: ${money(D(t.total,t.cur,t.rate))}`)}
+if(TAURI&&TAURI.event){
+  TAURI.event.listen('tick',()=>sync());
+  TAURI.event.listen('oculta',()=>{if(cfg.trayTold)return;cfg.trayTold=true;saveCfg();
+    notifyPC('Tienda sigue abierta','Está junto al reloj de Windows y te avisará de las ventas. Para cerrarla del todo: clic derecho en el icono y Salir.')})}
+
 /* ---------- actualizaciones ---------- */
 async function checkUpd(){
   try{const r=await fetch(`https://api.github.com/repos/${GH_REPO}/releases/latest`,{cache:'no-store'});if(!r.ok)throw 0;const j=await r.json(),v=String(j.tag_name||'').replace(/^v/,'');
@@ -1303,6 +1324,7 @@ document.addEventListener('click',async e=>{
     case 'pfphoto':return $('#file').click();
     case 'pfrmphoto':PF.imgPath='';return pfRender();
     case 'upd':return checkUpd();
+    case 'nottest':{const was=cfg.notify;cfg.notify=true;notifyPC('Prueba de aviso','Así te llegarán las ventas hechas en otro equipo.');cfg.notify=was;return}
   }
 });
 function forget(id){stores=stores.filter(s=>s.id!==id);saveStores();try{localStorage.removeItem('tpc_data_'+id)}catch(e){}

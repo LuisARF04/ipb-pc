@@ -1,3 +1,6 @@
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
 /// Abre el cuadro "Guardar como" de Windows y escribe el archivo (Excel o PDF)
@@ -25,11 +28,66 @@ async fn guardar_archivo(
     }
 }
 
+/// Vuelve a mostrar la ventana (desde el icono junto al reloj o al abrir el programa otra vez)
+fn mostrar(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // si ya está abierto (aunque sea junto al reloj), no se abre otro: se muestra el que hay
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| mostrar(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            let abrir = MenuItem::with_id(app, "abrir", "Abrir Tienda", true, None::<&str>)?;
+            let salir = MenuItem::with_id(app, "salir", "Salir", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&abrir, &salir])?;
+            let mut tray = TrayIconBuilder::with_id("principal")
+                .tooltip("Tienda")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, e| match e.id.as_ref() {
+                    "abrir" => mostrar(app),
+                    "salir" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, e| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = e
+                    {
+                        mostrar(tray.app_handle());
+                    }
+                });
+            if let Some(icono) = app.default_window_icon() {
+                tray = tray.icon(icono.clone());
+            }
+            tray.build(app)?;
+            // cada 20 s avisa a la página que sincronice, aunque la ventana esté oculta
+            let h = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                let _ = h.emit("tick", ());
+            });
+            Ok(())
+        })
+        // la X no cierra el programa: lo deja junto al reloj para seguir avisando de las ventas
+        .on_window_event(|w, e| {
+            if let WindowEvent::CloseRequested { api, .. } = e {
+                api.prevent_close();
+                let _ = w.hide();
+                let _ = w.emit("oculta", ());
+            }
+        })
         .invoke_handler(tauri::generate_handler![guardar_archivo])
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar la aplicación");
