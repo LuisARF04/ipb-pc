@@ -9,8 +9,9 @@ No hay que instalar nada en la computadora para compilarlo. Cada vez que se sube
 la rama `main`, GitHub Actions compila el programa en una máquina con Windows y publica el
 instalador en **Releases** (`Tienda_1.0.X_x64-setup.exe`).
 
-El instalador lleva dentro WebView2 (la pieza de Windows que dibuja la ventana), así que
-funciona aunque la PC no tenga internet al instalar y no necesita Chrome ni ningún navegador.
+El programa usa WebView2, la pieza de Windows que dibuja la ventana (no necesita Chrome ni
+ningún navegador). Ya viene en Windows 11 y en Windows 10 actualizado. Si una PC no la tuviera,
+el instalador la descarga sola, y para eso esa vez necesita internet.
 
 La primera vez que se abre, Windows puede mostrar "Windows protegió su PC" porque el
 programa no está firmado: tocar **Más información** y luego **Ejecutar de todas formas**.
