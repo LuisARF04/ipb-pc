@@ -1,0 +1,12 @@
+{
+  "name": "tienda-pc",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Tienda: inventario y ventas para Windows",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

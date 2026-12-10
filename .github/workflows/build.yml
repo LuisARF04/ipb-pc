@@ -1,0 +1,60 @@
+name: Compilar para Windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      # La conexión con Supabase y la fuente Outfit van dentro del programa,
+      # así la ventana abre aunque no haya internet en ese momento.
+      - name: Descargar librerías
+        shell: bash
+        run: |
+          mkdir -p src/vendor
+          curl -fsSL -o src/vendor/supabase.js https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js
+          for w in 400 500 600 700; do
+            curl -fsSL -o src/vendor/outfit-$w.woff2 https://cdn.jsdelivr.net/npm/@fontsource/outfit@5/files/outfit-latin-$w-normal.woff2 || echo "sin fuente $w"
+          done
+          ls -la src/vendor
+
+      - name: Poner el número de versión
+        shell: bash
+        run: |
+          V="1.0.${{ github.run_number }}"
+          node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),j=JSON.parse(fs.readFileSync(f));j.version='$V';fs.writeFileSync(f,JSON.stringify(j,null,2))"
+          sed -i "s/const APP_VERSION='dev'/const APP_VERSION='$V'/" src/index.html
+          grep -n "APP_VERSION=" src/index.html | head -1
+
+      - run: npm install
+
+      - name: Crear los iconos
+        run: npx tauri icon app-icon.png
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: Tienda PC v__VERSION__
+          releaseBody: Descarga el archivo que termina en "setup.exe", ábrelo y sigue los pasos. Si ya tenías el programa, se actualiza sin perder tus datos.
+          releaseDraft: false
+          prerelease: false
