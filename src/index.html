@@ -211,7 +211,7 @@ function migrateLots(){
   state.products.forEach(p=>{if(!p.priceCur)p.priceCur=state.cur;if(!p.costCur)p.costCur=state.cur;if(!Array.isArray(p.variants))p.variants=[];
     p.variants.forEach(v=>{if(!Array.isArray(v.lots)||!v.lots.length)v.lots=[{id:uid(),cost:p.cost||0,costCur:p.costCur,qty:v.qty||0}];v.qty=sum(v.lots,l=>l.qty)})});
 }
-// sp: precio de venta especial de ese lote (vacío: se vende al precio del producto), igual que en el móvil
+// sp: precio de venta propio de ese lote (vacío: se vende al precio del producto), igual que en el móvil
 function addLot(v,qty,cost,cur,sp,spCur){cur=cur||state.cur;sp=sp>0?sp:0;
   const ex=v.lots.find(l=>(l.costCur||state.cur)===cur&&Math.abs(l.cost-cost)<0.005&&(!RATE||!l.rate||l.rate===RATE)&&Math.abs((l.sp||0)-sp)<0.005&&(!sp||(l.spCur||state.cur)===(spCur||state.cur)));
   if(ex)ex.qty+=qty;else{const l={id:uid(),cost,costCur:cur,rate:RATE||null,qty};if(sp){l.sp=sp;l.spCur=spCur||state.cur}v.lots.push(l)}v.qty=sum(v.lots,l=>l.qty)}
@@ -646,7 +646,7 @@ function invRows(){const L=filtered();
   if(!L.length)return `<tr><td colspan="7"><div class="empty">Sin resultados. Prueba con otro filtro o búsqueda.</div></td></tr>`;
   return L.map(p=>{const st=stock(p),pp=pPrice(p),pc=pCost(p),m=pp?Math.round((pp-pc)/pp*100):0,low=st<=minOf(p);
     return `<tr class="ck" data-a="prod" data-id="${esc(p.id)}"><td style="padding-left:18px"><div style="display:flex;align-items:center;gap:12px">${thumb(p)}<span><b style="font-weight:600">${esc(p.name)}</b>${p.supplier?`<br><span class="mut" style="font-size:13px">Comprado en ${esc(p.supplier)}</span>`:''}</span></div></td>
-     <td>${esc(p.cat)}</td><td style="color:var(--sub)">${p.variants.map(v=>esc(vlabel(v))).join(', ')}</td><td class="r ${low?'bad':''}" style="font-weight:${low?700:400}">${st||'Agotado'}</td><td class="r">${fmt(pc)}</td><td class="r"><b>${fmt(pp)}</b>${hasSp(p)?'<br><span class="mut" style="font-size:12px">y lote especial</span>':''}</td><td class="r ${m>=0?'good':'bad'}" style="padding-right:18px">${m} %</td></tr>`}).join('')}
+     <td>${esc(p.cat)}</td><td style="color:var(--sub)">${p.variants.map(v=>esc(vlabel(v))).join(', ')}</td><td class="r ${low?'bad':''}" style="font-weight:${low?700:400}">${st||'Agotado'}</td><td class="r">${fmt(pc)}</td><td class="r"><b>${fmt(pp)}</b></td><td class="r ${m>=0?'good':'bad'}" style="padding-right:18px">${m} %</td></tr>`}).join('')}
 function invHTML(){
   const cats=[...new Set(state.products.map(p=>p.cat))].sort((a,b)=>a.localeCompare(b,'es'));
   return `${roleNote()}<div class="hd"><div><p>${state.products.length} productos, ${sum(state.products,stock)} unidades en stock</p><h1>Inventario</h1></div>
@@ -847,7 +847,7 @@ function pfSave(){
 
 function lotsTable(p){const R=p.variants.flatMap(v=>sellLots(v).map(l=>({v,l})));if(R.length<2&&!hasSp(p))return '';
   return `<p class="lab" style="margin:16px 0 6px">Lotes en stock</p><table><thead><tr><th>Variante</th><th class="r">Compra</th><th class="r">Venta</th><th class="r">Cantidad</th></tr></thead>
-   <tbody>${R.map(({v,l})=>`<tr><td>${esc(vlabel(v))}</td><td class="r">${fmt(lCost(l,p))}</td><td class="r">${l.sp>0?`<b>${fmt(lotSell(l,p))}</b> <span class="pill pa">especial</span>`:fmt(pPrice(p))}</td><td class="r">${l.qty}</td></tr>`).join('')}</tbody></table>
+   <tbody>${R.map(({v,l})=>`<tr><td>${esc(vlabel(v))}</td><td class="r">${fmt(lCost(l,p))}</td><td class="r">${fmt(lotSell(l,p))}</td><td class="r">${l.qty}</td></tr>`).join('')}</tbody></table>
    <p class="note" style="margin-top:8px">Desde aquí se añade a la venta empezando por el lote más antiguo. En la venta (F2) puedes elegir el lote.</p>`}
 
 let RSP=null; // reabastecer en curso
@@ -935,7 +935,7 @@ function ckSelHTML(p){const vs=p.variants.filter(v=>v.qty>0),multi=vs.some(v=>se
   return `<div class="card pad" style="padding:14px"><b>${esc(p.name)}</b>
    ${vs.map(v=>{const L=sellLots(v),free=l=>l.qty-inCart(l.id);
      if(L.length<2)return `<div class="chips" style="margin:10px 0 0"><button class="chip" data-a="ckadd" data-id="${esc(p.id)}" data-v="${esc(v.id)}" data-l="${esc(L[0]?L[0].id:'')}">${esc(vlabel(v))} <span class="mut">(${L[0]?free(L[0]):0})</span>${multi?` <span class="mut">${fmt(lotSell(L[0],p))}</span>`:''}</button></div>`;
-     return `<p class="lab" style="margin:12px 0 6px">${esc(vlabel(v))}: elige el lote</p><div class="chips">${L.map(l=>`<button class="chip" style="text-align:left;border-radius:12px" data-a="ckadd" data-id="${esc(p.id)}" data-v="${esc(v.id)}" data-l="${esc(l.id)}">${lotLabel(l,p)}<br><span class="mut" style="font-size:12.5px">${free(l)} disponibles${l.sp>0?', precio especial':''}</span></button>`).join('')}</div>`}).join('')}
+     return `<p class="lab" style="margin:12px 0 6px">${esc(vlabel(v))}: elige el lote</p><div class="chips">${L.map(l=>`<button class="chip" style="text-align:left;border-radius:12px" data-a="ckadd" data-id="${esc(p.id)}" data-v="${esc(v.id)}" data-l="${esc(l.id)}">${lotLabel(l,p)}<br><span class="mut" style="font-size:12.5px">${free(l)} disponibles</span></button>`).join('')}</div>`}).join('')}
    <p class="note" style="margin-top:10px">Clic para añadir una unidad${multi?'. Cada lote se cobra a su precio de venta.':'.'}</p></div>`}
 function ckSumHTML(T,g){return `<div class="kv"><span>Subtotal</span><b>${money(T.sub)}</b></div>
   ${T.disc>0?`<div class="kv"><span>Descuento</span><b class="bad">-${money(T.disc)}</b></div>`:''}
